@@ -1,0 +1,22 @@
+{
+  "name": "racord",
+  "version": "1.0.0",
+  "description": "Éditeur vidéo dans le navigateur",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.0",
+    "@fontsource/anton": "^6.0.0",
+    "@fontsource/bebas-neue": "^6.0.0",
+    "@fontsource/caveat": "^6.0.0",
+    "@fontsource/cinzel": "^6.0.0",
+    "@fontsource/courier-prime": "^6.0.0",
+    "@fontsource/dm-serif-display": "^6.0.0",
+    "@mediabunny/aac-encoder": "^1.66.8",
+    "esbuild": "^0.28.2",
+    "lucide-static": "^1.96.0",
+    "mediabunny": "^1.66.8"
+  },
+  "private": true
+}

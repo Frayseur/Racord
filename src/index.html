@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Racord, montage vidéo</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23232a2b'/%3E%3Cpath d='M5 9h13l-5 14H5z' fill='%23ffd23e'/%3E%3Cpath d='M21 9h6v14H16z' fill='%23edf0ea'/%3E%3C/svg%3E">
+<style>/*FONTS*/</style>
+<style>/*CSS*/</style>
+</head>
+<body>
+<header id="top">
+  <div class="logo" aria-label="Racord"><i></i><i></i><b>Racord</b></div>
+  <button class="ib" id="bMenu" title="Projet"><!--i:menu--></button>
+  <input id="pname" aria-label="Nom du projet" spellcheck="false">
+  <span id="saved" role="status"></span>
+  <div class="grow"></div>
+  <button class="ib hideS" id="bHelp" title="Raccourcis clavier (?)"><!--i:keyboard--></button>
+  <button class="pill" id="bFormat" title="Format du projet"></button>
+  <button class="cta" id="bExport"><!--i:download--><span>Exporter</span></button>
+</header>
+<nav id="rail" aria-label="Bibliothèque"></nav>
+<aside id="lib"></aside>
+<main id="stage">
+  <div id="view"><canvas id="cv"></canvas><div id="box" hidden><b class="h" data-h="nw"></b><b class="h" data-h="ne"></b><b class="h" data-h="sw"></b><b class="h" data-h="se"></b><b class="rot" data-h="rot"></b></div><i id="gx" class="guide"></i><i id="gy" class="guide"></i></div>
+  <div id="empty">
+    <h1>Pose tes rushs ici</h1>
+    <p>Vidéos, photos et musiques. Tout reste sur ton appareil, rien n'est envoyé en ligne.</p>
+    <button class="cta big" id="bFirst"><!--i:plus--><span>Choisir des fichiers</span></button>
+  </div>
+  <div id="transport">
+    <div id="tc"><b>00:00:00</b><span>00:00:00</span></div>
+    <div class="mid">
+      <button class="ib" id="bHome" title="Début (Origine)"><!--i:skip-back--></button>
+      <button class="ib hideS" id="bPrev" title="Image précédente (←)"><!--i:step-back--></button>
+      <button id="bPlay" title="Lecture (Espace)"><!--i:play--></button>
+      <button class="ib hideS" id="bNext" title="Image suivante (→)"><!--i:step-forward--></button>
+      <button class="ib" id="bEnd" title="Fin (Fin)"><!--i:skip-forward--></button>
+    </div>
+    <div class="right"><canvas id="vu" width="120" height="12" title="Niveau sonore"></canvas>
+      <button class="ib" id="bFull" title="Plein écran (F)"><!--i:maximize--></button></div>
+  </div>
+</main>
+<aside id="insp"></aside>
+<section id="tl">
+  <div id="grip" title="Redimensionner"></div>
+  <div id="tools"></div>
+  <div id="scroll"><div id="inner">
+    <div id="rrow"><div id="corner"></div><canvas id="ruler"></canvas></div>
+    <div id="rows"></div>
+    <div id="ph"></div><div id="snap" hidden></div><div id="marq" hidden></div>
+  </div></div>
+</section>
+<div id="drop" hidden><div>Lâche pour importer</div></div>
+<div id="ghost" hidden></div>
+<div id="ctx" hidden role="menu"></div>
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<input type="file" id="file" multiple hidden accept="video/*,audio/*,image/*,.mkv,.mov,.flac,.m4a">
+<input type="file" id="pfile" hidden accept=".racord,.raccord">
+<script>/*JS*/</script>
+</body>
+</html>

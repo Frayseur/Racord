@@ -24,31 +24,58 @@ export async function makeMedia(file, saved) {
 }
 /* vignettes puis forme d'onde, à la file */
 let chain = Promise.resolve();
-export const analyse = (m, cb, onProxy) => { chain = chain.then(() => run(m, cb)).catch(e => console.warn('analyse', e)); if (onProxy && !m.proxy) pchain = Promise.all([pchain, chain]).then(() => makeProxy(m, cb, onProxy)).catch(e => { m.prog = null; cb(m); if (!m.dead) console.warn('proxy', e); }); return chain; };
-let pchain = Promise.resolve();
-/* copie légère pour l'aperçu : 540p, 30 i/s, images clés rapprochées. L'export lit toujours l'original. */
-async function makeProxy(m, cb, onProxy) {
-  if (m.dead || m.kind !== 'video' || !m.vt || !('VideoEncoder' in window)) return;
-  const fps = (await m.vt.computePacketStats(90)).averagePacketRate || 30; if (m.w * m.h * fps < 1280 * 720 * 31) return;
-  const z = Math.min(1, 540 / Math.min(m.w, m.h)), w = Math.round(m.w * z / 2) * 2, h = Math.round(m.h * z / 2) * 2, vc = await MB.getFirstEncodableVideoCodec(['avc', 'vp9'], { width: w, height: h, bitrate: 2.5e6 }); if (!vc) return;
-  m.prog = 0; cb(m); const input = new MB.Input({ source: new MB.BlobSource(m.file), formats: MB.ALL_FORMATS }), target = new MB.BufferTarget(), output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
-  const conv = await MB.Conversion.init({ input, output, tracks: 'primary', showWarnings: false, video: { width: w, height: h, fit: 'fill', allowRotationMetadata: false, codec: vc, bitrate: 2.5e6, keyFrameInterval: .5, frameRate: Math.min(30, fps), forceTranscode: true, process: async s => { await idle(); if (m.dead) throw Error('retiré'); return s; } } });
-  if (!conv.isValid || (m.audio && !conv.utilizedTracks.some(t => t.type === 'audio'))) { m.prog = null; cb(m); return; }
-  let last = 0; conv.onProgress = p => { m.prog = p; if (performance.now() - last > 700) { last = performance.now(); cb(m, true); } };
-  await conv.execute(); m.prog = null; if (m.dead) return; setProxy(m, new Blob([target.buffer], { type: 'video/mp4' })); onProxy(m); cb(m, true);
+export const analyse = (m, cb, onProxy) => {
+  let seen; const thumbs = new Promise(r => seen = r);
+  chain = chain.then(() => run(m, cb, seen)).catch(e => console.warn('analyse', e)).finally(seen);
+  if (onProxy && !m.proxy && m.kind === 'video') { m.wait = m.quick = true; thumbs.then(() => { queue.push({ m, cb, onProxy }); pump(); }); }
+  return chain;
+};
+/* copies légères pour l'aperçu : 540p, 30 i/s, images clés rapprochées. L'export lit toujours l'original.
+   Une à la fois, en commençant par la vidéo la plus proche de la tête de lecture. */
+const queue = []; let busy = false;
+const rank = m => S.P.clips.reduce((b, c) => c.media === m.id ? Math.min(b, c.start + c.dur > S.t ? Math.max(0, c.start - S.t) : 1e6 - c.start) : b, 1e9);
+async function pump() {
+  if (busy) return; busy = true;
+  while (queue.length) {
+    queue.sort((a, b) => rank(a.m) - rank(b.m)); const { m, cb, onProxy } = queue.shift(); m.wait = false; if (m.dead) continue;
+    let err; for (const hw of ['no-preference', 'prefer-software']) { err = null; try { await makeProxy(m, cb, onProxy, hw); break; } catch (e) { err = e; if (m.dead) break; console.warn('proxy', hw, e); } }
+    m.prog = null; if (err) m.perr = true; if (!m.dead) cb(m, true);
+  }
+  busy = false;
+}
+async function makeProxy(m, cb, onProxy, hw) {
+  if (!('VideoEncoder' in window)) throw Error('encodeur');
+  if (!m.vt) throw Error('décodeur');
+  const fps = (await m.vt.computePacketStats(90)).averagePacketRate || 30; if (m.w * m.h * fps < 960 * 540 * 31) { m.light = true; return; } if (m.dead) return;
+  const z = Math.min(1, 540 / Math.min(m.w, m.h)), w = Math.round(m.w * z / 2) * 2, h = Math.round(m.h * z / 2) * 2, vc = await MB.getFirstEncodableVideoCodec(['avc', 'vp9'], { width: w, height: h, bitrate: 2.5e6 }); if (!vc) throw Error('encodeur');
+  m.prog = 0; cb(m, true); const input = new MB.Input({ source: new MB.BlobSource(m.file), formats: MB.ALL_FORMATS }), target = new MB.BufferTarget(), output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  let k = 0; const ts = thumbTimes(m), th = 100, tw = Math.max(20, Math.round(th * m.w / m.h));
+  const conv = await MB.Conversion.init({ input, output, tracks: 'primary', showWarnings: false, video: { width: w, height: h, fit: 'fill', allowRotationMetadata: false, codec: vc, bitrate: 2.5e6, keyFrameInterval: .5, frameRate: Math.min(30, fps), forceTranscode: true, hardwareAcceleration: hw, process: async s => {
+    while (S.exporting) await new Promise(r => setTimeout(r, 300));
+    if (S.playing) for (const t0 = performance.now(); S.playing && performance.now() - t0 < (S.nap ?? 250);) await new Promise(r => setTimeout(r, 20)); // pendant la lecture : au ralenti, jamais à l'arrêt
+    if (m.dead) throw Error('retiré');
+    if (k < ts.length && s.timestamp >= ts[k] - .02) { const c = mk(tw, th); s.draw(c.getContext('2d'), 0, 0, tw, th); m.thumbs.push({ t: ts[k], c }); while (k < ts.length && s.timestamp >= ts[k] - .02) k++; if (k % 6 === 0) { m.rev++; cb(m); } }
+    return s;
+  } } });
+  if (!conv.isValid || !conv.utilizedTracks.some(t => t.type === 'video') || (m.at && !conv.utilizedTracks.some(t => t.type === 'audio'))) throw Error('conversion');
+  let last = 0; conv.onProgress = p => { m.prog = p; if (performance.now() - last > 600) { last = performance.now(); cb(m, true); } };
+  await conv.execute(); m.prog = null; if (m.dead) return; setProxy(m, new Blob([target.buffer], { type: 'video/mp4' })); m.rev++; onProxy(m); cb(m);
 }
 export const setProxy = (m, b) => { m.proxy = b; m.purl = URL.createObjectURL(b); };
 const urlOf = m => S.smooth && m.purl || m.url;
-async function run(m, cb) {
+const thumbTimes = m => { const n = clamp(Math.ceil(m.dur / .75), 1, 90); return Array.from({ length: n }, (_, i) => Math.max(m.first || 0, Math.min(m.dur - .05, (i + .5) * m.dur / n))); };
+async function run(m, cb, seen) {
   if (m.dead) return;
   if (m.kind === 'video') {
-    const n = clamp(Math.ceil(m.dur / .75), 1, 90), ts = Array.from({ length: n }, (_, i) => Math.min(m.dur - .05, (i + .5) * m.dur / n)).map(t => Math.max(t, m.first || 0)), th = 100, tw = Math.max(20, Math.round(th * m.w / m.h));
+    let ts = thumbTimes(m); const th = 100, tw = Math.max(20, Math.round(th * m.w / m.h));
     const push = (t, s) => { const c = mk(tw, th); c.getContext('2d').drawImage(s, 0, 0, tw, th); m.thumbs.push({ t, c }); if (m.thumbs.length % 6 === 1) { m.rev++; cb(m); } };
     let ok = false;
-    if (m.vt) try { const ps = new MB.EncodedPacketSink(m.vt), near = []; for (const t of ts) { const k = await ps.getKeyPacket(t, { metadataOnly: true }); near.push(k && t - k.timestamp < 2.5 ? Math.max(k.timestamp, m.first || 0) : t); } let i = 0; for await (const r of new MB.CanvasSink(m.vt, { width: tw * 2, height: th * 2, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps(near)) { await idle(); if (m.dead) return; if (r) push(ts[i], r.canvas); i++; } ok = m.thumbs.length > 0; } catch (e) { m.vt = null; }
+    let vt = m.vt; if (m.proxy) try { vt = await new MB.Input({ source: new MB.BlobSource(m.proxy), formats: MB.ALL_FORMATS }).getPrimaryVideoTrack(); } catch (e) { }
+    if (vt) try { const ps = new MB.EncodedPacketSink(vt); let near = []; for (const t of ts) { const k = await ps.getKeyPacket(t, { metadataOnly: true }); near.push(k && (m.quick || t - k.timestamp < 2.5) ? Math.max(k.timestamp, m.first || 0) : t); } if (m.quick) ts = near = [...new Set(near)].filter((t, i, a) => i % Math.ceil(a.length / 24) === 0); let i = 0; for await (const r of new MB.CanvasSink(vt, { width: tw * 2, height: th * 2, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps(near)) { await idle(); if (m.dead) return; if (r) push(ts[i], r.canvas); i++; } ok = m.thumbs.length > 0; } catch (e) { m.vt = null; }
     if (!ok) { const g = seeker(m); for (const t of ts) push(t, await g(t)); g.close(); }
     m.rev++; cb(m);
   }
+  seen();
   if (m.audio || m.kind === 'audio') {
     const R = 60, pk = new Float32Array(Math.ceil(m.dur * R) + 1); let mx = 0;
     const eat = (b, t0) => { const d = b.getChannelData(0), r = b.sampleRate, st = 2; for (let i = 0; i < d.length; i += st) { const k = Math.floor((t0 + i / r) * R), v = Math.abs(d[i]); if (k >= 0 && k < pk.length && v > pk[k]) { pk[k] = v; if (v > mx) mx = v; } } };

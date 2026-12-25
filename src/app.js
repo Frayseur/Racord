@@ -3,6 +3,7 @@ import { makeMedia, setProxy, seeker, analyse, thumbAt, A, audioCtx, pool, playe
 import { exportVideo, exportWav, wavBlob, outSize, bitrateOf } from './export.js';
 const mobile = matchMedia('(max-width:899px)');
 const FONTS = ['Archivo Variable', 'Anton', 'Bebas Neue', 'DM Serif Display', 'Cinzel', 'Caveat', 'Courier Prime'];
+const els = new Map();
 const cv = $('#cv'), g = cv.getContext('2d', { alpha: false });
 const sel1 = () => S.sel.size ? clipById([...S.sel][0]) : null;
 const selAll = () => [...S.sel].map(clipById).filter(Boolean);
@@ -31,7 +32,10 @@ async function addMedia(m) {
   analyse(m, (x, light) => { renderLibSoon(); quality(); if (!light) { drawClipsSoon(); S.dirty = true; } }, x => { tx('kv', 'readwrite', s => s.put(x.proxy, 'proxy:' + x.id)).catch(() => { }); if (!S.playing) { syncEls(false); S.dirty = true; } });
 }
 const dropProxy = id => tx('kv', 'readwrite', s => s.delete('proxy:' + id)).catch(() => { });
-function quality() { const b = $('#bQual'), n = [...S.media.values()].filter(m => m.prog != null), p = n.length ? n.reduce((a, m) => a + m.prog, 0) / n.length : null; b.textContent = !S.smooth ? 'Net' : p != null ? `Fluide ${Math.floor(p * 100)} %` : 'Fluide'; b.title = !S.smooth ? 'Aperçu dans la qualité d’origine. Clique pour un aperçu fluide.' : p != null ? 'Préparation d’une version légère pour l’aperçu. L’export garde la qualité d’origine.' : 'Aperçu allégé, export en qualité d’origine. Clique pour voir la qualité d’origine.'; }
+const prep = m => m && S.smooth && (m.wait || m.prog != null) ? m.wait ? 'en attente' : Math.floor(m.prog * 100) + ' %' : '';
+function quality() { els.forEach((e, id) => { const c = clipById(id); if (c?.kind === 'video') { const t = prep(mediaOf(c)); if (e._p !== t) { e._p = t; e.children[1].textContent = labelOf(c); } } }); qualityBtn(); }
+const labelOf = c => { const t = c.kind === 'video' && prep(mediaOf(c)); return (t ? `Préparation ${t}, ` : '') + (c.speed !== 1 ? `${String(Math.round(c.speed * 100) / 100).replace('.', ',')}× ` : '') + nameOf(c); };
+function qualityBtn() { const b = $('#bQual'), all = [...S.media.values()].filter(m => m.kind === 'video' && !m.light), n = all.filter(m => m.wait || m.prog != null), p = n.length ? all.reduce((a, m) => a + (m.wait ? 0 : m.prog ?? 1), 0) / all.length : null; b.textContent = !S.smooth ? 'Net' : p != null ? `Fluide ${Math.floor(p * 100)} %` : 'Fluide'; b.title = !S.smooth ? 'Aperçu dans la qualité d’origine. Clique pour un aperçu fluide.' : p != null ? 'Préparation d’une version légère pour l’aperçu. L’export garde la qualité d’origine.' : 'Aperçu allégé, export en qualité d’origine. Clique pour voir la qualité d’origine.'; }
 
 /* ---------- import ---------- */
 async function importFiles(files) {
@@ -110,15 +114,16 @@ function trimTo(side) {
 }
 
 /* ---------- lecture ---------- */
-let clock = 0, hold = 0, drawn = -1, master = null;
+let lag = 16, lagT = 0, lagD = 0, lagE = null, clock = 0, hold = 0, drawn = -1, master = null;
 function go(t) { S.t = clamp(t, 0, Math.max(total(), S.scrubFree || 0)); clock = performance.now(); S.dirty = true; syncEls(false); head(); }
-function play() { if (!S.P.clips.length || S.exporting) return; audioCtx(); if (S.t >= total() - .02) S.t = 0; S.playing = true; sizeView(); clock = performance.now(); hold = 0; drawn = -1; $('#bPlay').innerHTML = ic('pause'); }
+function play() { if (!S.P.clips.length || S.exporting) return; audioCtx(); if (S.t >= total() - .02) S.t = 0; { const w = S.P.clips.find(c => c.kind === 'video' && end(c) > S.t && prep(mediaOf(c))); if (w && !S.warned) { S.warned = true; toast(`« ${nameOf(w)} » se prépare encore, elle peut saccader en attendant`, 4500); } }
+  S.playing = true; sizeView(); clock = performance.now(); hold = 0; drawn = -1; $('#bPlay').innerHTML = ic('pause'); }
 function pause() { S.playing = false; sizeView(); S.t = Math.min(q(S.t), total()); $('#bPlay').innerHTML = ic('play'); syncEls(false); S.dirty = true; head(); }
 const toggle = () => S.playing ? pause() : play();
 const joined = c => { const p = neighbors(c)[0]; return p && !trDur(c) && p.media === c.media && p.speed === c.speed && Math.abs(end(p) - c.start) < EPS * 5 && Math.abs(p.in + p.dur * p.speed - c.in) < .02 ? p : null; };
 function syncEls(playing) {
   const t = S.t, need = new Map(); for (const tr of S.P.tracks) for (const l of trackActive(tr, t)) if (isAV(l.c) && mediaOf(l.c) && !(tr.type === 'v' && tr.hide && (l.c.mute || tr.mute))) need.set(l.c.id, l.c);
-  let ready = true; master = null;
+  let ready = true; master = null; const lead = playing && ([...need.values()].find(c => c.kind === 'video' && end(c) > t + .05 && srcMax(c) > .1 && pool.get(c.id)?.url !== mediaOf(c).url) || [...need.values()].find(c => c.kind === 'video' && end(c) > t + .05));
   if (playing) for (const [id, c] of need) { // coupe sans raccord : on garde le même lecteur, sans saut
     const p = joined(c); if (p && !need.has(p.id) && pool.has(p.id)) { drop(id); pool.set(id, pool.get(p.id)); pool.delete(p.id); }
   }
@@ -126,20 +131,21 @@ function syncEls(playing) {
     const r = player(c); if (!r) continue; const e = r.e, w = srcTime(c, t);
     if (playing) {
       wire(r); r.at = null; const sp = c.speed; if (r.pitch !== c.pitch) e.preservesPitch = e.webkitPreservesPitch = r.pitch = c.pitch;
-      if (e.readyState < 2 || e.seeking) { ready = false; if (e.readyState >= 1 && !e.seeking && Math.abs(e.currentTime - w) > .2) e.currentTime = w; continue; }
+      if (e.readyState < 2 || e.seeking) { if (!r.on || c === lead) ready = false; if (e.readyState >= 1 && !e.seeking && Math.abs(e.currentTime - w) > .2 && performance.now() - (r.jump || 0) > 1500) { r.jump = performance.now(); e.currentTime = w; } continue; }
+      r.on = true;
       const past = t >= end(c) && w >= mediaOf(c).dur - .06;
-      if (past) { e.paused || e.pause(); } else if (e.paused) { if (Math.abs(e.currentTime - w) > .12) { e.currentTime = w; ready = false; continue; } if (e.playbackRate !== sp) e.playbackRate = sp; r.jump = performance.now(); e.play().catch(() => { }); }
+      if (past) { e.paused || e.pause(); } else if (e.paused) { if (Math.abs(e.currentTime - w) > .12) { if (performance.now() - (r.jump || 0) > 700) { r.jump = performance.now(); e.currentTime = w; } if (c === lead || !r.ran) ready = false; continue; } if (e.playbackRate !== sp) e.playbackRate = sp; r.jump = performance.now(); r.ran = true; e.play().catch(() => { }); }
       else {
         // la première vidéo donne le tempo ; les autres lecteurs se calent dessus, sans sauts à répétition
-        if (!master && e.videoWidth && end(c) > t + .05 && trackActive(trackById(c.track), t).at(-1).c === c) { master = { c, e }; if (e.playbackRate !== sp) e.playbackRate = sp; }
-        else { const d = e.currentTime - w, now = performance.now(); if (Math.abs(d) > .25 && now - r.jump > 1500) { r.jump = now; e.currentTime = w; } else { const k = Math.abs(d) > .08 ? sp * (1 - Math.sign(d) * .05) : Math.abs(d) < .02 ? sp : e.playbackRate; if (Math.abs(e.playbackRate - k) > .001) e.playbackRate = clamp(k, .07, 15); } }
+        if (c === lead) { master = { c, e }; if (e.playbackRate !== sp) e.playbackRate = sp; }
+        else { const d = e.currentTime - w, now = performance.now(); if (Math.abs(d) > .9 && now - r.jump > 3000) { r.jump = now; e.currentTime = w; } else { const k = Math.abs(d) > .08 ? sp * (1 - clamp(d, -.4, .4) * .5) : Math.abs(d) < .02 ? sp : e.playbackRate; if (Math.abs(e.playbackRate - k) > .001) e.playbackRate = clamp(k, .07, 15); } }
       }
       r.gain && r.gain.gain.setTargetAtTime(gainAt(c, t), A.ctx.currentTime, .012);
-    } else { e.paused || e.pause(); if (r.gain) r.gain.gain.value = 0; seek(r, w); }
+    } else { r.on = r.ran = false; e.paused || e.pause(); if (r.gain) r.gain.gain.value = 0; seek(r, w); }
   }
   for (const c of S.P.clips) if (isAV(c) && !need.has(c.id) && c.start > t && c.start < t + 2.5 && !(playing && joined(c))) { const r = player(c); if (r) { r.e.paused || r.e.pause(); seek(r, c.in); need.set(c.id, c); } }
   for (const [id, r] of pool) if (!need.has(id)) { r.e.paused || r.e.pause(); if (r.gain) r.gain.gain.value = 0; }
-  if (playing && !ready) for (const id of need.keys()) { const r = pool.get(id); r && !r.e.paused && r.e.readyState > 1 && !r.e.seeking && r.e.pause(); }
+  if (playing && !ready && hold > .25) for (const id of need.keys()) { const r = pool.get(id); r && !r.e.paused && r.e.readyState > 1 && !r.e.seeking && r.e.pause(); }
   evict(need); return ready;
 }
 const srcOf = (c, t) => { const r = pool.get(c.id); if (r && r.e.readyState >= 2 && r.e.videoWidth && !(r.e.seeking && !r.shown)) { r.shown = true; return r.e; } const m = mediaOf(c); return m && thumbAt(m, srcTime(c, t)); };
@@ -148,6 +154,8 @@ function loop() {
   if (S.playing) {
     const n = performance.now(), dt = Math.min(.25, (n - clock) / 1000); clock = n; const ready = syncEls(true);
     if (ready || hold > 5) { S.t += dt; if (ready) hold = 0; if (master) { const d = master.c.start + (master.e.currentTime - master.c.in) / master.c.speed - S.t; S.t += Math.abs(d) > .12 ? d : d * .08; } } else hold += dt;
+    lag = lag * .92 + dt * 80; // la préparation des copies ne passe que si la lecture est à l'aise
+    if (n - lagT > 600) { const v = master?.e.getVideoPlaybackQuality?.(), d = v ? v.droppedVideoFrames : 0, bad = lag > 24 || hold > .1 || (lagE === master?.e && d - lagD > 3); lagE = master?.e; lagD = d; lagT = n; S.nap = bad ? 400 : Math.max(20, (S.nap ?? 250) * .6); }
     if (S.t >= total()) { S.t = total(); pause(); go(total()); } const fn = Math.floor(S.t * S.P.fps + .01); if (fn !== drawn) { drawn = fn; S.dirty = true; head(true); }
   }
   if (S.dirty) { S.dirty = false; const T = total(), t = T && S.t >= T - EPS ? Math.max(0, T - .5 / S.P.fps) : S.t; renderFrame(g, t, cv.width, cv.height, srcOf); if (!S.playing) overlay(); }
@@ -196,7 +204,7 @@ cv.addEventListener('pointerdown', e => {
 
 /* ---------- timeline ---------- */
 const sc = $('#scroll'), rows = $('#rows'), ruler = $('#ruler'), HEAD = () => mobile.matches ? 84 : 136, trH = t => t.type === 'v' ? (mobile.matches ? 54 : 66) : (mobile.matches ? 46 : 52);
-const els = new Map(); const viewW = () => sc.clientWidth - HEAD();
+const viewW = () => sc.clientWidth - HEAD();
 const laneW = () => Math.max(viewW(), total() * S.pps + viewW() * .6);
 function timeline() {
   rows.textContent = ''; let nv = S.P.tracks.filter(t => t.type === 'v').length, na = 0; const seen = new Set();
@@ -218,7 +226,7 @@ function clipEl(c) {
     e = el('div', { className: 'clip' }, el('canvas'), el('div', { className: 'lb' }), el('div', { className: 'hl' }), el('div', { className: 'hr2' }), el('div', { className: 'fd', title: 'Fondu d’entrée' }), el('div', { className: 'fd', title: 'Fondu de sortie' }));
     e.dataset.c = c.id; els.set(c.id, e);
   }
-  e.style.setProperty('--c', `var(${KC[c.kind]})`); e.classList.toggle('sel', S.sel.has(c.id)); e.children[1].textContent = (c.speed !== 1 ? `${String(Math.round(c.speed * 100) / 100).replace('.', ',')}× ` : '') + nameOf(c); return e;
+  e.style.setProperty('--c', `var(${KC[c.kind]})`); e.classList.toggle('sel', S.sel.has(c.id)); e.children[1].textContent = labelOf(c); return e;
 }
 function layout() {
   const L = laneW(); $('#inner').style.width = HEAD() + L + 'px';
@@ -381,7 +389,7 @@ function renderLib() {
       kids.push(el('div', { className: 'grid' }, ms.map(m => {
         const k = mk(160, 100), x = k.getContext('2d'), t = m.thumbs[Math.floor(m.thumbs.length / 3)]?.c;
         if (t) { const z = Math.max(160 / t.width, 100 / t.height); x.drawImage(t, 80 - t.width * z / 2, 50 - t.height * z / 2, t.width * z, t.height * z); } else if (m.kind === 'audio') { x.fillStyle = '#7ecb9b'; for (let i = 0; i < 40; i++) { let v = 0; if (m.peaks) for (let j = Math.floor(i / 40 * m.peaks.length), e = (i + 1) / 40 * m.peaks.length; j < e; j++) v = Math.max(v, m.peaks[j]); const h = Math.max(3, v / (m.pmax || 1) * 62); x.fillRect(i * 4 + 1, 50 - h / 2, 2.4, h); } }
-        const c = card(k, m.prog != null ? `Préparation ${Math.floor(m.prog * 100)} %` : m.name, { title: m.name, d: m.kind === 'image' ? '' : fmtT(m.dur, false) });
+        const c = card(k, prep(m) ? `Préparation ${prep(m)}` : m.perr ? `${m.name} (sans copie légère)` : m.name, { title: m.perr ? 'Ce navigateur ne peut pas alléger cette vidéo. Convertis-la en MP4 (H.264) pour un aperçu fluide.' : m.name, d: m.kind === 'image' ? '' : fmtT(m.dur, false) });
         c.append(el('button', { className: 'add', title: 'Ajouter au montage', html: ic('plus'), onclick: () => { edit(() => append(m)); if (S.P.clips.length === 1) fit(); toast('Ajouté à la fin'); } }), el('button', { className: 'rm', title: 'Retirer le média', html: ic('trash-2'), onclick: () => removeMedia(m) }));
         grab(c, { name: m.name, audio: m.kind === 'audio', make: () => { autoFormat(m); return fromMedia(m); }, over: () => { autoFormat(m); addOver(fromMedia(m)); } }, () => k); c.addEventListener('dblclick', e => { if (!e.target.closest('button')) edit(() => append(m)); }); return c;
       })), el('p', { className: 'hint', style: 'margin-top:14px' }, 'Glisse un média sur une piste, ou double-clique pour l’ajouter à la fin.'));

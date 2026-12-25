@@ -1,6 +1,6 @@
 import { $, el, ic, S, EPS, clamp, uid, mk, toast, fmtT, fmtSize, newProject, CLIP0, TEXT0, LOOK0, end, q, clipById, trackById, total, mediaOf, isAV, touch, clipsOn, neighbors, trDur, srcMax, srcTime, trackActive, gainAt, TRANS, modOf, withMod, FX, TANIM, geom, textLayout, srcSize, layersAt, renderFrame, drawLayer } from './core.js';
-import { makeMedia, setProxy, seeker, analyse, thumbAt, A, audioCtx, pool, player, drop, wire, seek, evict } from './media.js';
-import { exportVideo, exportWav, wavBlob, outSize, bitrateOf } from './export.js';
+import { makeMedia, setProxy, seeker, analyse, thumbAt, A, WK, audioCtx, pool, player, drop, seek, warm, unlock, evict } from './media.js';
+import { exportVideo, exportWav, sound, wavBlob, outSize, bitrateOf } from './export.js';
 const mobile = matchMedia('(max-width:899px)');
 const FONTS = ['Archivo Variable', 'Anton', 'Bebas Neue', 'DM Serif Display', 'Cinzel', 'Caveat', 'Courier Prime'];
 const els = new Map();
@@ -12,7 +12,7 @@ const nameOf = c => c.kind === 'text' ? c.text.replace(/\n/g, ' ') : c.kind === 
 
 /* ---------- historique et sauvegarde ---------- */
 const H = { a: [], i: -1 };
-function commit() { const s = JSON.stringify(S.P); if (s === H.a[H.i]) return; H.a.length = H.i + 1; H.a.push(s); if (H.a.length > 120) H.a.shift(); H.i = H.a.length - 1; saveSoon(); tools(); }
+function commit() { const s = JSON.stringify(S.P); if (s === H.a[H.i]) return; H.a.length = H.i + 1; H.a.push(s); if (H.a.length > 120) H.a.shift(); H.i = H.a.length - 1; saveSoon(); tools(); if (S.playing) { sound.start(A.ctx, A.master, S.t); wait = performance.now(); } }
 function travel(d) { if (H.i + d < 0 || H.i + d >= H.a.length) return; H.i += d; S.P = JSON.parse(H.a[H.i]); S.sel.forEach(i => clipById(i) || S.sel.delete(i)); refresh(); saveSoon(); }
 const edit = f => { f(); refresh(); commit(); };
 let db; const DB = () => db ||= new Promise((ok, no) => { const r = indexedDB.open('raccord', 1); r.onupgradeneeded = () => { r.result.createObjectStore('media'); r.result.createObjectStore('kv'); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -114,49 +114,56 @@ function trimTo(side) {
 }
 
 /* ---------- lecture ---------- */
-let lag = 16, lagT = 0, lagD = 0, lagE = null, clock = 0, hold = 0, drawn = -1, master = null;
+let lag = 16, lagT = 0, lagD = 0, lagE = null, clock = 0, wait = 0, drawn = -1;
 function go(t) { S.t = clamp(t, 0, Math.max(total(), S.scrubFree || 0)); clock = performance.now(); S.dirty = true; syncEls(false); head(); }
 function play() { if (!S.P.clips.length || S.exporting) return; audioCtx(); if (S.t >= total() - .02) S.t = 0; { const w = S.P.clips.find(c => c.kind === 'video' && end(c) > S.t && prep(mediaOf(c))); if (w && !S.warned) { S.warned = true; toast(`« ${nameOf(w)} » se prépare encore, elle peut saccader en attendant`, 4500); } }
-  S.playing = true; sizeView(); clock = performance.now(); hold = 0; drawn = -1; $('#bPlay').innerHTML = ic('pause'); }
-function pause() { S.playing = false; sizeView(); S.t = Math.min(q(S.t), total()); $('#bPlay').innerHTML = ic('play'); syncEls(false); S.dirty = true; head(); }
+  S.playing = true; sizeView(); clock = wait = performance.now(); drawn = -1; sound.start(A.ctx, A.master, S.t); syncEls(true); $('#bPlay').innerHTML = ic('pause'); }
+function pause() { S.playing = false; sound.stop(); sizeView(); S.t = Math.min(q(S.t), total()); $('#bPlay').innerHTML = ic('play'); syncEls(false); S.dirty = true; head(); }
 const toggle = () => S.playing ? pause() : play();
 const joined = c => { const p = neighbors(c)[0]; return p && !trDur(c) && p.media === c.media && p.speed === c.speed && Math.abs(end(p) - c.start) < EPS * 5 && Math.abs(p.in + p.dur * p.speed - c.in) < .02 ? p : null; };
 function syncEls(playing) {
-  const t = S.t, need = new Map(); for (const tr of S.P.tracks) for (const l of trackActive(tr, t)) if (isAV(l.c) && mediaOf(l.c) && !(tr.type === 'v' && tr.hide && (l.c.mute || tr.mute))) need.set(l.c.id, l.c);
-  let ready = true; master = null; const lead = playing && ([...need.values()].find(c => c.kind === 'video' && end(c) > t + .05 && srcMax(c) > .1 && pool.get(c.id)?.url !== mediaOf(c).url) || [...need.values()].find(c => c.kind === 'video' && end(c) > t + .05));
+  const t = S.t, need = new Map(), run = playing && sound.c0 != null, now = performance.now(); let ready = true;
+  for (const tr of S.P.tracks) if (tr.type === 'v' && !tr.hide) for (const l of trackActive(tr, t)) if (l.c.kind === 'video' && mediaOf(l.c)) need.set(l.c.id, l.c);
   if (playing) for (const [id, c] of need) { // coupe sans raccord : on garde le même lecteur, sans saut
     const p = joined(c); if (p && !need.has(p.id) && pool.has(p.id)) { drop(id); pool.set(id, pool.get(p.id)); pool.delete(p.id); }
   }
   for (const [id, c] of need) {
-    const r = player(c); if (!r) continue; const e = r.e, w = srcTime(c, t);
-    if (playing) {
-      wire(r); r.at = null; const sp = c.speed; if (r.pitch !== c.pitch) e.preservesPitch = e.webkitPreservesPitch = r.pitch = c.pitch;
-      if (e.readyState < 2 || e.seeking) { if (!r.on || c === lead) ready = false; if (e.readyState >= 1 && !e.seeking && Math.abs(e.currentTime - w) > .2 && performance.now() - (r.jump || 0) > 1500) { r.jump = performance.now(); e.currentTime = w; } continue; }
-      r.on = true;
-      const past = t >= end(c) && w >= mediaOf(c).dur - .06;
-      if (past) { e.paused || e.pause(); } else if (e.paused) { if (Math.abs(e.currentTime - w) > .12) { if (performance.now() - (r.jump || 0) > 700) { r.jump = performance.now(); e.currentTime = w; } if (c === lead || !r.ran) ready = false; continue; } if (e.playbackRate !== sp) e.playbackRate = sp; r.jump = performance.now(); r.ran = true; e.play().catch(() => { }); }
-      else {
-        // la première vidéo donne le tempo ; les autres lecteurs se calent dessus, sans sauts à répétition
-        if (c === lead) { master = { c, e }; if (e.playbackRate !== sp) e.playbackRate = sp; }
-        else { const d = e.currentTime - w, now = performance.now(); if (Math.abs(d) > .9 && now - r.jump > 3000) { r.jump = now; e.currentTime = w; } else { const k = Math.abs(d) > .08 ? sp * (1 - clamp(d, -.4, .4) * .5) : Math.abs(d) < .02 ? sp : e.playbackRate; if (Math.abs(e.playbackRate - k) > .001) e.playbackRate = clamp(k, .07, 15); } }
-      }
-      r.gain && r.gain.gain.setTargetAtTime(gainAt(c, t), A.ctx.currentTime, .012);
-    } else { r.on = r.ran = false; e.paused || e.pause(); if (r.gain) r.gain.gain.value = 0; seek(r, w); }
+    const r = player(c); if (!r) continue; const e = r.e, w = srcTime(c, t), sp = c.speed;
+    if (!playing) { r.live = false; e.paused || e.pause(); seek(r, w); continue; }
+    const past = w >= mediaOf(c).dur - .06, d = e.currentTime - w; r.at = null;
+    if (e.readyState < 2 || e.seeking) ready = false;
+    if (past) { e.paused || e.pause(); continue; }
+    if (e.paused) {
+      if (!run && e.readyState >= 2) continue; // prêt, on attend le départ
+      if (now - (r.tried || 0) < 250) continue; r.tried = now; r.live = true; r.want = null;
+      if (run && e.readyState >= 1 && !e.seeking && Math.abs(d) > .35) e.currentTime = w;
+      e.playbackRate = clamp(sp, .07, 15); e.play().catch(x => { if (x.name === 'NotAllowedError' && S.playing && !r.s.ok) { pause(); toast('Touche encore Lecture'); } });
+    } else if (run && !e.seeking && e.readyState >= 2) { // calage doux sur le son, saut seulement en cas de gros retard
+      r.live = true; if (Math.abs(d) > .6 && now - (r.jump || 0) > 1500) { r.jump = now; e.currentTime = w + .08 * sp; }
+      else { const k = clamp(sp * (Math.abs(d) > .07 ? 1 - clamp(d, -.4, .4) * .9 : Math.abs(d) < .025 ? 1 : e.playbackRate / sp), .07, 15); if (Math.abs(e.playbackRate - k) > .02) e.playbackRate = k; }
+    }
   }
-  for (const c of S.P.clips) if (isAV(c) && !need.has(c.id) && c.start > t && c.start < t + 2.5 && !(playing && joined(c))) { const r = player(c); if (r) { r.e.paused || r.e.pause(); seek(r, c.in); need.set(c.id, c); } }
-  for (const [id, r] of pool) if (!need.has(id)) { r.e.paused || r.e.pause(); if (r.gain) r.gain.gain.value = 0; }
-  if (playing && !ready && hold > .25) for (const id of need.keys()) { const r = pool.get(id); r && !r.e.paused && r.e.readyState > 1 && !r.e.seeking && r.e.pause(); }
+  for (const c of S.P.clips) if (c.kind === 'video' && !need.has(c.id) && c.start > t && c.start < t + 4 && !trackById(c.track)?.hide && !(playing && joined(c))) {
+    const r = player(c); if (!r) continue; need.set(c.id, c); const soon = run && c.start - t < .09;
+    if (soon) { if (!r.live) { r.live = true; r.tried = now; r.want = null; r.e.playbackRate = clamp(c.speed, .07, 15); r.e.play().catch(() => { }); } }
+    else if (playing && WK && r.want == null && r.at != null && !r.warm && c.start - t > .5) warm(r, c.in); else if (!r.warm || r.e.paused) { r.live = false; r.e.paused || r.e.pause(); seek(r, c.in); }
+  }
+  for (const [id, r] of pool) if (!need.has(id)) { r.live = false; r.e.paused || r.e.pause(); }
   evict(need); return ready;
 }
 const srcOf = (c, t) => { const r = pool.get(c.id); if (r && r.e.readyState >= 2 && r.e.videoWidth && !(r.e.seeking && !r.shown)) { r.shown = true; return r.e; } const m = mediaOf(c); return m && thumbAt(m, srcTime(c, t)); };
 function loop() {
   requestAnimationFrame(loop); if (S.exporting) return;
   if (S.playing) {
-    const n = performance.now(), dt = Math.min(.25, (n - clock) / 1000); clock = n; const ready = syncEls(true);
-    if (ready || hold > 5) { S.t += dt; if (ready) hold = 0; if (master) { const d = master.c.start + (master.e.currentTime - master.c.in) / master.c.speed - S.t; S.t += Math.abs(d) > .12 ? d : d * .08; } } else hold += dt;
-    lag = lag * .92 + dt * 80; // la préparation des copies ne passe que si la lecture est à l'aise
-    if (n - lagT > 600) { const v = master?.e.getVideoPlaybackQuality?.(), d = v ? v.droppedVideoFrames : 0, bad = lag > 24 || hold > .1 || (lagE === master?.e && d - lagD > 3); lagE = master?.e; lagD = d; lagT = n; S.nap = bad ? 400 : Math.max(20, (S.nap ?? 250) * .6); }
-    if (S.t >= total()) { S.t = total(); pause(); go(total()); } const fn = Math.floor(S.t * S.P.fps + .01); if (fn !== drawn) { drawn = fn; S.dirty = true; head(true); }
+    const n = performance.now(), dt = Math.min(.25, (n - clock) / 1000), live = A.ctx.state === 'running'; clock = n;
+    if (sound.c0 == null) { const ok = syncEls(true); if ((sound.first && ok) || n - wait > (sound.first || sound.failed ? 1500 : 4000)) sound.go(); }
+    else {
+      const lat = Math.min(.3, A.ctx.outputLatency || 0), a = sound.now() - lat, k = S.t + dt; // l'horloge du son, lissée
+      S.t = !live ? k : Math.abs(a - k) > .12 ? Math.max(sound.t, a) : k + (a - k) * .1; syncEls(true);
+      lag = lag * .92 + dt * 80;
+      if (n - lagT > 600) { const r = [...pool.values()].find(r => !r.e.paused), v = r?.e.getVideoPlaybackQuality?.(), f = v ? v.droppedVideoFrames : 0, bad = lag > 40 || (lagE === r?.e && f - lagD > 3); lagE = r?.e; lagD = f; lagT = n; S.nap = bad ? 400 : Math.max(20, (S.nap ?? 250) * .6); }
+    }
+    if (S.playing && S.t >= total()) { S.t = total(); pause(); go(total()); } const fn = Math.floor(S.t * S.P.fps + .01); if (fn !== drawn) { drawn = fn; S.dirty = true; head(true); }
   }
   if (S.dirty) { S.dirty = false; const T = total(), t = T && S.t >= T - EPS ? Math.max(0, T - .5 / S.P.fps) : S.t; renderFrame(g, t, cv.width, cv.height, srcOf); if (!S.playing) overlay(); }
   vu();
@@ -534,7 +541,8 @@ addEventListener('keydown', e => {
 });
 addEventListener('beforeunload', e => { if (S.exporting) e.preventDefault(); });
 mobile.addEventListener('change', () => { document.body.dataset.sheet = ''; rail(); refresh(); });
-window.__racord = { pool, S, act, go, play, pause, importAndPlace, exportVideo, exportWav, commit, refresh, X, setTrans, fit };
+window.__racord = { sound, A, pool, S, act, go, play, pause, importAndPlace, exportVideo, exportWav, commit, refresh, X, setTrans, fit };
+for (const n of ['click', 'touchend', 'keydown']) addEventListener(n, () => { if (S.exporting) return; if (unlock() && !S.playing) { syncEls(false); S.dirty = true; } }, { capture: true, passive: true });
 (async () => {
   rail(); refresh(); renderLib(); await Promise.all(FONTS.flatMap(f => [document.fonts.load(`400 40px "${f}"`, 'é'), document.fonts.load(`700 40px "${f}"`, 'é')])).catch(() => { });
   await restore(); refresh(); H.a = []; H.i = -1; H.a.push(JSON.stringify(S.P)); H.i = 0; tools(); renderLib(); if (S.P.clips.length) { fit(); status('Enregistré'); } loop(); window.__ready = true;

@@ -26,8 +26,8 @@ export async function makeMedia(file, saved) {
 let chain = Promise.resolve();
 export const analyse = (m, cb, onProxy) => {
   let seen; const thumbs = new Promise(r => seen = r);
-  chain = chain.then(() => run(m, cb, seen)).catch(e => console.warn('analyse', e)).finally(seen);
-  if (onProxy && !m.proxy && m.kind === 'video') { m.wait = m.quick = true; thumbs.then(() => { queue.push({ m, cb, onProxy }); pump(); }); }
+  chain = chain.then(async () => { if (onProxy && !m.proxy && m.kind === 'video') { if (await heavy(m)) m.wait = m.quick = true; else m.light = true; } await run(m, cb, seen); }).catch(e => console.warn('analyse', e)).finally(seen);
+  thumbs.then(() => { if (m.wait) { queue.push({ m, cb, onProxy }); pump(); } });
   return chain;
 };
 /* copies légères pour l'aperçu : 540p, 30 i/s, images clés rapprochées. L'export lit toujours l'original.
@@ -43,10 +43,12 @@ async function pump() {
   }
   busy = false;
 }
+/* un iPhone décode le 1080p sans effort : pas de copie, donc pas d'attente */
+async function heavy(m) { try { m.fps = m.vt ? (await m.vt.computePacketStats(90)).averagePacketRate || 30 : 30; } catch (e) { m.fps = 30; } return m.w * m.h * m.fps >= (WK ? 1920 * 1088 * 62 : 960 * 540 * 31); }
 async function makeProxy(m, cb, onProxy, hw) {
   if (!('VideoEncoder' in window)) throw Error('encodeur');
   if (!m.vt) throw Error('décodeur');
-  const fps = (await m.vt.computePacketStats(90)).averagePacketRate || 30; if (m.w * m.h * fps < 960 * 540 * 31) { m.light = true; return; } if (m.dead) return;
+  const fps = m.fps;
   const z = Math.min(1, 540 / Math.min(m.w, m.h)), w = Math.round(m.w * z / 2) * 2, h = Math.round(m.h * z / 2) * 2, vc = await MB.getFirstEncodableVideoCodec(['avc', 'vp9'], { width: w, height: h, bitrate: 2.5e6 }); if (!vc) throw Error('encodeur');
   m.prog = 0; cb(m, true); const input = new MB.Input({ source: new MB.BlobSource(m.file), formats: MB.ALL_FORMATS }), target = new MB.BufferTarget(), output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
   let k = 0; const ts = thumbTimes(m), th = 100, tw = Math.max(20, Math.round(th * m.w / m.h));
@@ -87,7 +89,7 @@ async function run(m, cb, seen) {
   }
 }
 const idle = async () => { while (S.exporting || S.playing) await new Promise(r => setTimeout(r, 300)); };
-export async function decodeAll(m) { if (m.full) return m.full; const c = new OfflineAudioContext(2, 1, 48000); return m.full = await c.decodeAudioData(await m.file.arrayBuffer()); }
+export async function decodeAll(m) { if (m.full) return m.full; const c = new OfflineAudioContext(2, 1, 48000); return m.full = await c.decodeAudioData(await (m.proxy || m.file).arrayBuffer()); }
 /* secours : recherche image par image avec l'élément vidéo */
 export function seeker(m) {
   let e;
@@ -100,24 +102,40 @@ export function seeker(m) {
 }
 export const thumbAt = (m, t) => { let b = null, d = 1e9; for (const x of m.thumbs) { const k = Math.abs(x.t - t); if (k < d) { d = k; b = x; } } return b && b.c; };
 
-/* ---------- lecteurs de l'aperçu ---------- */
+/* ---------- lecteurs de l'aperçu ----------
+   Les vidéos sont toujours muettes : le son est mixé à part (voir sound) et sert d'horloge.
+   iOS n'autorise un lecteur que s'il a été touché par un geste : on garde donc une réserve de lecteurs
+   débloqués au premier toucher, et on les réutilise en changeant seulement leur source. */
 export const A = { ctx: null };
+export const WK = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Android/.test(navigator.userAgent);
+const CAP = WK ? 6 : 10;
 export function audioCtx() {
-  if (!A.ctx) { const C = window.AudioContext || window.webkitAudioContext; A.ctx = new C({ latencyHint: 'interactive' }); A.master = A.ctx.createGain(); A.an = [0, 1].map(() => { const n = A.ctx.createAnalyser(); n.fftSize = 1024; return n; }); const sp = A.ctx.createChannelSplitter(2); A.master.connect(A.ctx.destination); A.master.connect(sp); A.an.forEach((n, i) => sp.connect(n, i)); }
-  if (A.ctx.state !== 'running') A.ctx.resume(); return A.ctx;
+  if (!A.ctx) { const C = window.AudioContext || window.webkitAudioContext; try { A.ctx = new C({ latencyHint: 'playback', sampleRate: 48000 }); } catch (e) { A.ctx = new C(); } A.master = A.ctx.createGain(); A.an = [0, 1].map(() => { const n = A.ctx.createAnalyser(); n.fftSize = 1024; return n; }); const sp = A.ctx.createChannelSplitter(2); A.master.connect(A.ctx.destination); A.master.connect(sp); A.an.forEach((n, i) => sp.connect(n, i)); try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { } }
+  if (A.ctx.state !== 'running') A.ctx.resume().catch(() => { }); return A.ctx;
 }
-export const pool = new Map();
+export const pool = new Map(); const spare = [];
+function slot() {
+  const e = document.createElement('video'), s = { e, ok: false, r: null }; e.preload = 'auto'; e.muted = e.defaultMuted = true; e.playsInline = true; e.setAttribute('playsinline', ''); e.setAttribute('muted', ''); e.disableRemotePlayback = true;
+  const d = () => { const r = s.r; if (!r) return; S.dirty = true; if (r.want != null && !r.live && !e.seeking && e.readyState >= 1) { const w = r.want; r.want = null; if (Math.abs(e.currentTime - w) > .004) e.currentTime = w; } };
+  for (const n of ['loadedmetadata', 'seeked', 'loadeddata', 'canplay']) e.addEventListener(n, d); e.addEventListener('error', () => { // décodeur perdu : on recharge la même source, trois fois au plus
+    const r = s.r; if (!r || !e.getAttribute('src')) return; r.fail = (r.fail || 0) + 1; (window.__errs ||= []).push([Math.round(performance.now()), e.error?.code, e.error?.message, r.fail]); if (r.fail > 3) return;
+    setTimeout(() => { if (s.r !== r) return; r.want = r.at ?? r.want; r.warm = r.shown = r.meta = 0; r.tried = 0; e.src = r.url; e.load(); }, 60 * r.fail);
+  }); e.addEventListener('playing', () => { if (s.r) s.r.shown = true; }); return s;
+}
+/* à appeler pendant un geste (toucher, clic, touche) */
+export function unlock() {
+  let redo = false; for (const [id, r] of [...pool]) if (!r.s.ok) { drop(id); redo = true; }
+  while (spare.length + pool.size < CAP + 2) spare.push(slot());
+  for (const s of spare) if (!s.ok) { s.e.load(); s.ok = true; } return redo;
+}
 export function player(c) {
-  let r = pool.get(c.id); const m = S.media.get(c.media); if (!m) return null;
+  let r = pool.get(c.id); const m = S.media.get(c.media); if (!m || m.kind !== 'video') return null;
   const url = urlOf(m); if (r && r.url !== url && !S.playing) { drop(c.id); r = null; }
-  if (!r) {
-    const e = document.createElement(m.kind === 'video' ? 'video' : 'audio'); e.preload = 'auto'; e.playsInline = true; e.muted = true; e.src = url;
-    r = { e, url, mid: m.id }; const d = () => { S.dirty = true; if (r.want != null && !S.playing && Math.abs(e.currentTime - r.want) > .004) { const w = r.want; r.want = null; e.currentTime = w; } };
-    e.addEventListener('seeked', d); e.addEventListener('loadeddata', d); pool.set(c.id, r);
-  }
+  if (!r) { spare.sort((a, b) => b.ok - a.ok); const s = spare.shift() || slot(); r = { s, e: s.e, url, mid: m.id }; s.r = r; r.e.src = url; r.e.load(); pool.set(c.id, r); }
   r.used = performance.now(); return r;
 }
-export function drop(id) { const r = pool.get(id); if (!r) return; r.e.pause(); r.node?.disconnect(); r.gain?.disconnect(); r.e.removeAttribute('src'); r.e.load(); pool.delete(id); }
-export function wire(r) { if (r.node || !A.ctx) return; try { r.node = A.ctx.createMediaElementSource(r.e); r.gain = A.ctx.createGain(); r.gain.gain.value = 0; r.node.connect(r.gain).connect(A.master); r.e.muted = false; } catch (e) { console.warn(e); } }
-export function seek(r, t) { t += .001; if (r.at === t) return; r.at = t; if (r.e.seeking || r.e.readyState < 1) { r.want = t; if (r.e.readyState < 1) { try { r.e.currentTime = t; } catch (e) { } } } else { r.want = null; r.e.currentTime = t; } }
-export function evict(keep) { if (pool.size <= 12) return; [...pool].filter(([id]) => !keep.has(id)).sort((a, b) => a[1].used - b[1].used).slice(0, pool.size - 12).forEach(([id]) => drop(id)); }
+export function drop(id) { const r = pool.get(id); if (!r) return; pool.delete(id); r.s.r = null; r.e.pause(); r.e.playbackRate = 1; r.e.removeAttribute('src'); r.e.load(); spare.push(r.s); }
+export function seek(r, t) { t += .001; if (r.at === t) return; r.at = t; if (r.e.seeking || r.e.readyState < 1) r.want = t; else { r.want = null; r.e.currentTime = t; } }
+/* iOS ne charge que l'en-tête tant qu'on n'a pas lancé la lecture : on amorce puis on revient au début */
+export function warm(r, t) { if (r.warm || r.live || r.e.readyState < 1 || r.e.seeking || r.e.readyState > 2) return; if (!r.meta) { r.meta = performance.now(); return; } if (performance.now() - r.meta < 250) return; r.warm = true; r.e.play().then(() => { if (!r.live && r.s.r === r) { r.e.pause(); r.at = null; seek(r, t); } }).catch(() => { r.warm = false; }); }
+export function evict(keep) { if (pool.size <= CAP) return; [...pool].filter(([id]) => !keep.has(id)).sort((a, b) => a[1].used - b[1].used).slice(0, pool.size - CAP).forEach(([id]) => drop(id)); }

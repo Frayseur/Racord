@@ -32,8 +32,8 @@ async function readRange(m, a, b) {
   return L ? { ch: [L, R], rate, t0: a } : null;
 }
 export const audible = () => S.P.clips.filter(c => { const m = mediaOf(c); return isAV(c) && m && (m.audio || m.kind === 'audio') && !c.mute && c.vol > 0 && !trackById(c.track)?.mute; });
+const cache = new Map(); // sons étirés, gardés d'une lecture à l'autre
 export function mixer() {
-  const cache = new Map();
   return async (t0, n) => {
     const out = [new Float32Array(n), new Float32Array(n)], t1 = t0 + n / SR;
     for (const c of audible()) {
@@ -42,8 +42,8 @@ export function mixer() {
       try {
         if (Math.abs(c.speed - 1) < 1e-3 || !c.pitch) { const s = c.in + (a - c.start) * c.speed; if (s >= m.dur) continue; buf = await readRange(m, s - .01, Math.min(m.dur, c.in + (b - c.start) * c.speed) + .01); if (!buf) continue; base = t => c.in + (t - c.start) * c.speed - buf.t0; k = c.speed; }
         else {
-          buf = cache.get(c.id);
-          if (!buf) { const r = await readRange(m, c.in, Math.min(m.dur, c.in + (e - c.start) * c.speed)); if (!r) continue; await breathe(); buf = { ch: stretch(r.ch, r.rate, c.speed), rate: r.rate }; cache.set(c.id, buf); }
+          const key = [c.id, c.media, c.in, c.speed, e - c.start].join(); buf = cache.get(key);
+          if (!buf) { const r = await readRange(m, c.in, Math.min(m.dur, c.in + (e - c.start) * c.speed)); if (!r) continue; await breathe(); buf = { ch: stretch(r.ch, r.rate, c.speed), rate: r.rate }; cache.set(key, buf); if (cache.size > 6) cache.delete(cache.keys().next().value); }
           base = t => t - c.start; k = 1;
         }
       } catch (err) { console.warn('audio', err); continue; }
@@ -126,3 +126,24 @@ export async function exportVideo(o, canvas, on, sig, handle) {
   const names = { avc: 'H.264', hevc: 'H.265', vp9: 'VP9', vp8: 'VP8', av1: 'AV1', aac: 'AAC', opus: 'Opus', 'pcm-s16': 'PCM', vorbis: 'Vorbis' };
   return { blob: handle ? await handle.getFile() : new Blob([target.buffer], { type: mp4 ? 'video/mp4' : 'video/webm' }), saved: !!handle, ext: o.format, info: `${W} × ${H}, ${fps} i/s, ${names[vc]}${ac ? ' + ' + names[ac] : ', sans son'}`, warn: mp4 && vc !== 'avc' ? 'Ce navigateur ne propose pas le H.264 : le fichier peut ne pas s’ouvrir partout. Chrome ou Edge sur ordinateur règlent ça.' : hasA && !ac ? "Le son n'a pas pu être encodé." : mp4 && ac && ac !== 'aac' ? `Le son est en ${names[ac]} car ce navigateur n'encode pas l'AAC : certains lecteurs anciens peuvent le refuser.` : '' };
 }
+
+/* ---------- son de l'aperçu : le même mixage que l'export, programmé une seconde à l'avance ---------- */
+export const sound = {
+  id: 0, first: null, c0: null, nodes: new Set(),
+  start(ctx, out, t) {
+    this.stop(); const id = ++this.id, mix = mixer(); this.ctx = ctx; this.out = out; this.t = this.next = t; this.first = null; this.c0 = null; this.failed = false;
+    const make = async n => { const b = await mix(this.next, n), a = ctx.createBuffer(2, n, SR); a.getChannelData(0).set(b[0]); a.getChannelData(1).set(b[1]); return a; };
+    (async () => {
+      try {
+        const f = await make(SR * .5); if (id !== this.id) return; this.first = f;
+        while (id === this.id && this.c0 == null) await new Promise(r => setTimeout(r, 8));
+        if (id !== this.id) return; this.play(f);
+        while (id === this.id && this.next < total()) { if (this.next - this.now() > 2.5) { await new Promise(r => setTimeout(r, 100)); continue; } const b = await make(SR); if (id !== this.id) return; this.play(b); }
+      } catch (e) { console.warn('son', e); this.failed = true; }
+    })();
+  },
+  play(b) { const n = this.ctx.createBufferSource(); n.buffer = b; n.connect(this.out); const at = this.c0 + this.next - this.t, late = this.ctx.currentTime - at; if (late < b.duration) n.start(Math.max(0, at), Math.max(0, late)); this.nodes.add(n); n.onended = () => { n.disconnect(); this.nodes.delete(n); }; this.next += b.duration; },
+  go() { this.c0 = this.ctx.currentTime + .05; },
+  now() { return this.t + (this.ctx.currentTime - this.c0); },
+  stop() { this.id++; this.c0 = null; for (const n of this.nodes) { try { n.stop(); } catch (e) { } n.disconnect(); } this.nodes.clear(); }
+};

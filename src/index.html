@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=overlays-content">
 <title>Racord, montage vidéo</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23232a2b'/%3E%3Cpath d='M5 9h13l-5 14H5z' fill='%23ffd23e'/%3E%3Cpath d='M21 9h6v14H16z' fill='%23edf0ea'/%3E%3C/svg%3E">
 <style>/*FONTS*/</style>
@@ -37,20 +37,21 @@
       <button class="ib hideS" id="bNext" title="Image suivante (→)"><!--i:step-forward--></button>
       <button class="ib" id="bEnd" title="Fin (Fin)"><!--i:skip-forward--></button>
     </div>
-    <div class="right"><canvas id="vu" width="120" height="12" title="Niveau sonore"></canvas>
+    <div class="right"><button class="ib mobS" id="bU" title="Annuler"><!--i:undo-2--></button><button class="ib mobS" id="bR" title="Rétablir"><!--i:redo-2--></button><canvas id="vu" width="120" height="12" title="Niveau sonore"></canvas>
       <button id="bQual"></button><button class="ib" id="bFull" title="Plein écran (F)"><!--i:maximize--></button></div>
   </div>
 </main>
 <aside id="insp"></aside>
 <section id="tl">
   <div id="grip" title="Redimensionner"></div>
-  <div id="tools"></div>
+  <div id="tools"></div><div id="cph"></div><button id="bPlus" hidden title="Ajouter une vidéo ou une photo"><!--i:plus--></button>
   <div id="scroll"><div id="inner">
     <div id="rrow"><div id="corner"></div><canvas id="ruler"></canvas></div>
     <div id="rows"></div>
     <div id="ph"></div><div id="snap" hidden></div><div id="marq" hidden></div>
   </div></div>
 </section>
+<div id="shead"><i></i><b></b><button id="shDone">Terminé</button></div>
 <div id="drop" hidden><div>Lâche pour importer</div></div>
 <div id="ghost" hidden></div>
 <div id="ctx" hidden role="menu"></div>

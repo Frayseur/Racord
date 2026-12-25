@@ -24,14 +24,28 @@ export async function makeMedia(file, saved) {
 }
 /* vignettes puis forme d'onde, à la file */
 let chain = Promise.resolve();
-export const analyse = (m, cb) => { chain = chain.then(() => run(m, cb)).catch(e => console.warn('analyse', e)); return chain; };
+export const analyse = (m, cb, onProxy) => { chain = chain.then(() => run(m, cb)).catch(e => console.warn('analyse', e)); if (onProxy && !m.proxy) pchain = Promise.all([pchain, chain]).then(() => makeProxy(m, cb, onProxy)).catch(e => { m.prog = null; cb(m); if (!m.dead) console.warn('proxy', e); }); return chain; };
+let pchain = Promise.resolve();
+/* copie légère pour l'aperçu : 540p, 30 i/s, images clés rapprochées. L'export lit toujours l'original. */
+async function makeProxy(m, cb, onProxy) {
+  if (m.dead || m.kind !== 'video' || !m.vt || !('VideoEncoder' in window)) return;
+  const fps = (await m.vt.computePacketStats(90)).averagePacketRate || 30; if (m.w * m.h * fps < 1280 * 720 * 31) return;
+  const z = Math.min(1, 540 / Math.min(m.w, m.h)), w = Math.round(m.w * z / 2) * 2, h = Math.round(m.h * z / 2) * 2, vc = await MB.getFirstEncodableVideoCodec(['avc', 'vp9'], { width: w, height: h, bitrate: 2.5e6 }); if (!vc) return;
+  m.prog = 0; cb(m); const input = new MB.Input({ source: new MB.BlobSource(m.file), formats: MB.ALL_FORMATS }), target = new MB.BufferTarget(), output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  const conv = await MB.Conversion.init({ input, output, tracks: 'primary', showWarnings: false, video: { width: w, height: h, fit: 'fill', allowRotationMetadata: false, codec: vc, bitrate: 2.5e6, keyFrameInterval: .5, frameRate: Math.min(30, fps), forceTranscode: true, process: async s => { await idle(); if (m.dead) throw Error('retiré'); return s; } } });
+  if (!conv.isValid || (m.audio && !conv.utilizedTracks.some(t => t.type === 'audio'))) { m.prog = null; cb(m); return; }
+  let last = 0; conv.onProgress = p => { m.prog = p; if (performance.now() - last > 700) { last = performance.now(); cb(m, true); } };
+  await conv.execute(); m.prog = null; if (m.dead) return; setProxy(m, new Blob([target.buffer], { type: 'video/mp4' })); onProxy(m); cb(m, true);
+}
+export const setProxy = (m, b) => { m.proxy = b; m.purl = URL.createObjectURL(b); };
+const urlOf = m => S.smooth && m.purl || m.url;
 async function run(m, cb) {
   if (m.dead) return;
   if (m.kind === 'video') {
     const n = clamp(Math.ceil(m.dur / .75), 1, 90), ts = Array.from({ length: n }, (_, i) => Math.min(m.dur - .05, (i + .5) * m.dur / n)).map(t => Math.max(t, m.first || 0)), th = 100, tw = Math.max(20, Math.round(th * m.w / m.h));
     const push = (t, s) => { const c = mk(tw, th); c.getContext('2d').drawImage(s, 0, 0, tw, th); m.thumbs.push({ t, c }); if (m.thumbs.length % 6 === 1) { m.rev++; cb(m); } };
     let ok = false;
-    if (m.vt) try { let i = 0; for await (const r of new MB.CanvasSink(m.vt, { width: tw * 2, height: th * 2, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps(ts)) { if (S.exporting) await idle(); if (r) push(ts[i], r.canvas); i++; } ok = m.thumbs.length > 0; } catch (e) { m.vt = null; }
+    if (m.vt) try { const ps = new MB.EncodedPacketSink(m.vt), near = []; for (const t of ts) { const k = await ps.getKeyPacket(t, { metadataOnly: true }); near.push(k && t - k.timestamp < 2.5 ? Math.max(k.timestamp, m.first || 0) : t); } let i = 0; for await (const r of new MB.CanvasSink(m.vt, { width: tw * 2, height: th * 2, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps(near)) { await idle(); if (m.dead) return; if (r) push(ts[i], r.canvas); i++; } ok = m.thumbs.length > 0; } catch (e) { m.vt = null; }
     if (!ok) { const g = seeker(m); for (const t of ts) push(t, await g(t)); g.close(); }
     m.rev++; cb(m);
   }
@@ -39,13 +53,13 @@ async function run(m, cb) {
     const R = 60, pk = new Float32Array(Math.ceil(m.dur * R) + 1); let mx = 0;
     const eat = (b, t0) => { const d = b.getChannelData(0), r = b.sampleRate, st = 2; for (let i = 0; i < d.length; i += st) { const k = Math.floor((t0 + i / r) * R), v = Math.abs(d[i]); if (k >= 0 && k < pk.length && v > pk[k]) { pk[k] = v; if (v > mx) mx = v; } } };
     try {
-      if (m.at) { let n = 0; for await (const w of new MB.AudioBufferSink(m.at).buffers()) { if (S.exporting) await idle(); eat(w.buffer, w.timestamp); if (++n % 1500 === 0) { m.peaks = pk; m.pmax = mx; m.rev++; cb(m); } } }
+      if (m.at) { let n = 0; for await (const w of new MB.AudioBufferSink(m.at).buffers()) { if (S.exporting || S.playing) await idle(); if (m.dead) return; eat(w.buffer, w.timestamp); if (++n % 1500 === 0) { m.peaks = pk; m.pmax = mx; m.rev++; cb(m); } } }
       else eat(await decodeAll(m), 0);
     } catch (e) { if (!m.at) m.audio = m.kind === 'audio'; }
     m.peaks = pk; m.pmax = mx; m.rev++; cb(m);
   }
 }
-const idle = async () => { while (S.exporting) await new Promise(r => setTimeout(r, 300)); };
+const idle = async () => { while (S.exporting || S.playing) await new Promise(r => setTimeout(r, 300)); };
 export async function decodeAll(m) { if (m.full) return m.full; const c = new OfflineAudioContext(2, 1, 48000); return m.full = await c.decodeAudioData(await m.file.arrayBuffer()); }
 /* secours : recherche image par image avec l'élément vidéo */
 export function seeker(m) {
@@ -68,10 +82,10 @@ export function audioCtx() {
 export const pool = new Map();
 export function player(c) {
   let r = pool.get(c.id); const m = S.media.get(c.media); if (!m) return null;
-  if (r && r.mid !== m.id) { drop(c.id); r = null; }
+  const url = urlOf(m); if (r && r.url !== url && !S.playing) { drop(c.id); r = null; }
   if (!r) {
-    const e = document.createElement(m.kind === 'video' ? 'video' : 'audio'); e.preload = 'auto'; e.playsInline = true; e.muted = true; e.src = m.url;
-    r = { e, mid: m.id }; const d = () => { S.dirty = true; if (r.want != null && !S.playing && Math.abs(e.currentTime - r.want) > .004) { const w = r.want; r.want = null; e.currentTime = w; } };
+    const e = document.createElement(m.kind === 'video' ? 'video' : 'audio'); e.preload = 'auto'; e.playsInline = true; e.muted = true; e.src = url;
+    r = { e, url, mid: m.id }; const d = () => { S.dirty = true; if (r.want != null && !S.playing && Math.abs(e.currentTime - r.want) > .004) { const w = r.want; r.want = null; e.currentTime = w; } };
     e.addEventListener('seeked', d); e.addEventListener('loadeddata', d); pool.set(c.id, r);
   }
   r.used = performance.now(); return r;

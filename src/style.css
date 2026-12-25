@@ -70,6 +70,7 @@ h2{font-size:15px;font-weight:700;margin-bottom:10px}
 #transport .mid{display:flex;align-items:center;gap:4px}#transport .right{display:flex;align-items:center;justify-content:flex-end;gap:10px}
 #tc{font-variant-numeric:tabular-nums;font-size:15px;white-space:nowrap}#tc b{font-weight:650}#tc span{color:var(--dim);margin-left:9px;font-size:13px}
 #bPlay{width:42px;height:42px;border-radius:50%;background:var(--ink);color:var(--table);display:grid;place-items:center;margin:0 6px}#bPlay:hover{background:#fff}#bPlay svg{fill:currentColor}
+#bQual{height:28px;padding:0 10px;border-radius:7px;background:var(--panel);color:var(--mut);font-weight:600;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}#bQual:hover{color:var(--ink);background:var(--up)}
 #stage:fullscreen{background:#000;padding:0}#stage:fullscreen #box{display:none}#stage:fullscreen #transport{padding:0 20px}
 
 .tabs{display:flex;gap:2px;background:var(--table);padding:3px;border-radius:var(--r);margin-bottom:14px}

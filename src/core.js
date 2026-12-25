@@ -35,7 +35,7 @@ export const newProject = () => ({
   v: 1, name: 'Sans titre', w: 1920, h: 1080, fps: 30, bg: '#000000', touched: false, markers: [],
   tracks: [{ id: 'v2', type: 'v' }, { id: 'v1', type: 'v' }, { id: 'a1', type: 'a' }, { id: 'a2', type: 'a' }], clips: []
 });
-export const S = { P: newProject(), media: new Map(), sel: new Set(), t: 0, playing: false, pps: 60, snap: true, ripple: true, dirty: true, exporting: false };
+export const S = { P: newProject(), media: new Map(), sel: new Set(), t: 0, playing: false, pps: 60, snap: true, ripple: true, dirty: true, exporting: false, smooth: true };
 export const LOOK0 = { exp: 0, con: 0, sat: 0, temp: 0, tint: 0, fade: 0, vig: 0, grain: 0, hue: 0, blur: 0 };
 export const CLIP0 = {
   start: 0, in: 0, dur: 3, speed: 1, pitch: true, vol: 1, mute: false, fadeIn: 0, fadeOut: 0,
